@@ -29,7 +29,7 @@ SHARED_TEST_ACCOUNT_PASSWORD = "massTest@gmail.com"
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 BASE_PATH = os.path.join(SCRIPT_DIR, 'test_images')
 BUTTON_CANDIDATE_SELECTOR = "button, [role='button'], input[type='button'], input[type='submit'], [class*='button'], [class*='Button']"
-GENERATE_BUTTON_TEXTS = ['generuj', 'generate', 'try on', 'try-on', 'tryon']
+GENERATE_BUTTON_TEXTS = ['generuj', 'generate', 'try on', 'try-on', 'tryon', 'przymierz']
 REGISTER_BUTTON_TEXTS = ['zarejestruj', 'register', 'sign up']
 LOGIN_BUTTON_TEXTS = ['zaloguj', 'login', 'log in', 'sign in']
 CREDIT_MODAL_SKIP_TEXTS = ['nie dziękuję', 'nie dziekuje', 'no thank', 'no thanks']
@@ -372,7 +372,12 @@ def get_button_match_score(element, target_texts):
 def find_button_safe(driver, texts):
     best_match = None
     best_score = None
-    for btn in driver.find_elements(By.CSS_SELECTOR, BUTTON_CANDIDATE_SELECTOR):
+    root = driver
+    if texts == GENERATE_BUTTON_TEXTS:
+        sections = driver.find_elements(By.CSS_SELECTOR, '.s3-business-playground__submit')
+        if sections:
+            root = sections[0]
+    for btn in root.find_elements(By.CSS_SELECTOR, BUTTON_CANDIDATE_SELECTOR):
         try:
             if not btn.is_displayed():
                 continue
@@ -462,6 +467,9 @@ def clear_file_input(driver, input_element):
 def is_generation_still_running(driver):
     try:
         generation_state = driver.execute_script("""
+        const result = document.querySelector('.s3-business-playground__result [aria-busy]');
+        if (result) return {spinnerVisible: result.getAttribute('aria-busy') === 'true'};
+
         const isVisible = (el) => {
             if (!el) return false;
             const style = window.getComputedStyle(el);
@@ -477,7 +485,7 @@ def is_generation_still_running(driver):
             "button, [role='button'], input[type='button'], input[type='submit']"
         ));
         const normalize = (value) => String(value || '').replace(/\\s+/g, ' ').trim().toLowerCase();
-        const generateTexts = ['generuj', 'generate', 'try on', 'try-on', 'tryon'];
+        const generateTexts = arguments[0];
         const generateButton = buttonCandidates.find((el) => {
             const text = normalize(el.innerText || el.textContent || el.value);
             if (!isVisible(el)) return false;
@@ -507,7 +515,7 @@ def is_generation_still_running(driver):
             generateDisabled,
             spinnerVisible,
         };
-        """)
+        """, GENERATE_BUTTON_TEXTS)
     except Exception:
         return False
 
@@ -527,11 +535,15 @@ def wait_for_generated_result(driver, result_image_present):
         return WebDriverWait(driver, GENERATION_ACTIVE_GRACE_TIMEOUT).until(result_image_present)
 
 def get_result_column_images(driver):
-    generate_btn = find_button_safe(driver, GENERATE_BUTTON_TEXTS)
-    if not generate_btn:
-        return []
-
     try:
+        # The current Playground has a dedicated result section, also on mobile.
+        sections = driver.find_elements(By.CSS_SELECTOR, '.s3-business-playground__result')
+        if sections:
+            return sections[0].find_elements(By.CSS_SELECTOR, 'img')
+
+        generate_btn = find_button_safe(driver, GENERATE_BUTTON_TEXTS)
+        if not generate_btn:
+            return []
         return driver.execute_script("""
         const button = arguments[0];
         const canonical = (value) => String(value || '')
@@ -1098,282 +1110,184 @@ def ensure_advanced_generation_settings(driver, target_steps=30):
 
     raise Exception(f"Nie udalo sie potwierdzic ustawien Advanced: {last_state}")
 
-def read_generation_option_state(driver):
-    option_state = driver.execute_script("""
-    const normalize = (value) => String(value || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+GARMENT_LABELS = {
+    'upper': ['upper', 'góra'],
+    'lower': ['lower', 'dół'],
+    'full': ['full body', 'full', 'całość', 'pełen'],
+}
+QUALITY_LABELS = {mode: [mode] for mode in ('standard', 'premium', 'turbo')}
 
-    const isVisible = (el) => {
-        if (!el) return false;
-        const style = window.getComputedStyle(el);
-        const rect = el.getBoundingClientRect();
-        return style.display !== 'none' && style.visibility !== 'hidden' &&
-            rect.width > 0 && rect.height > 0;
-    };
 
-    const unique = (elements) => {
-        const seen = new Set();
-        const result = [];
-        for (const el of elements) {
-            if (!el || seen.has(el)) continue;
-            seen.add(el);
-            result.push(el);
-        }
-        return result;
-    };
+def _playground_modes(driver, click_mode=None):
+    """Read each option from its own control. A click is confirmed on a later poll."""
+    return driver.execute_script(r"""
+    const [garments, qualities, clickMode] = arguments;
+    const normalize = value => String(value || '').toLowerCase()
+        .replace(/[\s_\u2010-\u2015-]+/g, ' ').trim();
 
-    const labelMatches = (el, label) => {
-        const text = normalize(el.innerText || el.textContent);
-        const ariaLabel = normalize(el.getAttribute && el.getAttribute('aria-label'));
-        const title = normalize(el.getAttribute && el.getAttribute('title'));
-        return text === label || text.startsWith(label + ' ') || ariaLabel === label || title === label;
-    };
-
-    const getAnchors = (label) => {
-        const candidates = Array.from(document.querySelectorAll(
-            "button, label, [role='button'], [role='tab'], [role='radio'], [role='checkbox'], [role='switch'], div, span"
-        ));
-        return candidates.filter((el) => isVisible(el) && labelMatches(el, label));
-    };
-
-    const getControlsForAnchor = (anchor) => unique([
-        anchor.closest && anchor.closest('button'),
-        anchor.closest && anchor.closest('label'),
-        anchor.closest && anchor.closest("[role='button']"),
-        anchor.closest && anchor.closest("[role='tab']"),
-        anchor.closest && anchor.closest("[role='radio']"),
-        anchor.closest && anchor.closest("[role='checkbox']"),
-        anchor.closest && anchor.closest("[role='switch']"),
-        anchor,
-        anchor.parentElement,
-        anchor.previousElementSibling,
-        anchor.nextElementSibling,
-        anchor.parentElement && anchor.parentElement.parentElement,
-    ].filter(Boolean)).filter(isVisible);
-
-    const readState = (root) => {
-        if (!root) return null;
-
-        const nodes = unique([
-            root,
-            ...root.querySelectorAll(
-                "input[type='radio'], input[type='checkbox'], [role='tab'], [role='radio'], [role='checkbox'], [role='switch'], [aria-selected], [aria-checked], [aria-pressed], [data-state]"
-            ),
-        ]);
-
-        for (const node of nodes) {
-            if (!node) continue;
-
-            if (node.matches && node.matches("input[type='radio'], input[type='checkbox']")) {
-                return { selected: Boolean(node.checked), source: 'input.checked' };
-            }
-
-            const ariaSelected = normalize(node.getAttribute && node.getAttribute('aria-selected'));
-            if (ariaSelected === 'true' || ariaSelected === 'false') {
-                return { selected: ariaSelected === 'true', source: 'aria-selected' };
-            }
-
-            const ariaChecked = normalize(node.getAttribute && node.getAttribute('aria-checked'));
-            if (ariaChecked === 'true' || ariaChecked === 'false') {
-                return { selected: ariaChecked === 'true', source: 'aria-checked' };
-            }
-
-            const ariaPressed = normalize(node.getAttribute && node.getAttribute('aria-pressed'));
-            if (ariaPressed === 'true' || ariaPressed === 'false') {
-                return { selected: ariaPressed === 'true', source: 'aria-pressed' };
-            }
-
-            const dataState = normalize(node.getAttribute && node.getAttribute('data-state'));
-            if (['checked', 'on', 'active', 'selected'].includes(dataState)) {
-                return { selected: true, source: 'data-state' };
-            }
-            if (['unchecked', 'off'].includes(dataState)) {
-                return { selected: false, source: 'data-state' };
-            }
-
-            const className = normalize(node.className);
-            if (['mui-selected', 'mui-checked', 'selected', 'active', 'checked', 'current'].some((token) => className.includes(token))) {
-                return { selected: true, source: 'class' };
+    function readState(button) {
+        for (const attr of ['aria-pressed', 'aria-selected', 'aria-checked']) {
+            const value = button.getAttribute(attr);
+            if (value === 'true' || value === 'false') {
+                return {selected: value === 'true', source: attr};
             }
         }
-
-        return null;
-    };
-
-    const scan = (label) => {
-        const anchors = getAnchors(label);
-        for (const anchor of anchors) {
-            for (const control of getControlsForAnchor(anchor)) {
-                const state = readState(control);
-                if (state) {
-                    return { found: true, selected: state.selected, source: state.source };
-                }
-            }
-        }
-        return { found: anchors.length > 0, selected: null, source: null };
-    };
-
-    const standard = scan('standard');
-    const premium = scan('premium');
-    const turbo = scan('turbo');
-    const upper = scan('upper');
-    const lower = scan('lower');
-    const full = scan('full');
-
-    let qualityMode = null;
-    let qualitySource = null;
-    if (standard.selected === true || premium.selected === false) {
-        qualityMode = 'standard';
-        qualitySource = standard.selected === true ? standard.source : premium.source;
-    } else if (premium.selected === true || standard.selected === false) {
-        qualityMode = 'premium';
-        qualitySource = premium.selected === true ? premium.source : standard.source;
+        const state = button.getAttribute('data-state');
+        if (['on', 'active', 'selected', 'checked'].includes(state))
+            return {selected: true, source: 'data-state'};
+        if (['off', 'inactive', 'unchecked'].includes(state))
+            return {selected: false, source: 'data-state'};
+        const classes = Array.from(button.classList);
+        if (classes.some(c => ['Mui-selected', 'selected', 'active'].includes(c) ||
+                c.endsWith('-variantSolid'))) return {selected: true, source: 'class'};
+        if (classes.some(c => c.endsWith('-variantPlain') || c.endsWith('-variantOutlined')))
+            return {selected: false, source: 'class'};
+        return {selected: null, error: 'unreadable selection state'};
     }
 
-    let garmentMode = null;
-    let garmentModeSource = null;
-    if (upper.selected === true) {
-        garmentMode = 'upper';
-        garmentModeSource = upper.source;
-    } else if (lower.selected === true) {
-        garmentMode = 'lower';
-        garmentModeSource = lower.source;
-    } else if (full.selected === true) {
-        garmentMode = 'full';
-        garmentModeSource = full.source;
-    }
-
-    return {
-        quality_mode_selected: qualityMode,
-        quality_mode_state_source: qualitySource,
-        garment_mode_selected: garmentMode,
-        garment_mode_state_source: garmentModeSource,
-        turbo_enabled: turbo.selected,
-        turbo_state_source: turbo.source,
-        standard_found: standard.found,
-        premium_found: premium.found,
-        turbo_found: turbo.found,
-        upper_found: upper.found,
-        lower_found: lower.found,
-        full_found: full.found,
-    };
-    """)
-
-    return option_state if isinstance(option_state, dict) else None
-
-def ensure_flat_generation_setting(driver, enabled):
-    """Set Flat explicitly and confirm its state after any React rerender."""
-    def set_and_read(current):
-        return current.execute_script("""
-        const target = Boolean(arguments[0]);
-        const normalize = (value) => String(value || '').trim().toLowerCase();
-        const selector = "input[type='checkbox'], [role='checkbox'], [role='switch']";
-        const visible = (el) => {
-            const rect = el.getBoundingClientRect();
-            const style = window.getComputedStyle(el);
+    const modes = {};
+    function scan(section, labels) {
+        // Older versions use Joy tabs without a Playground section.
+        const root = document.querySelector(section) || document;
+        const buttons = Array.from(root.querySelectorAll(
+            "button, [role='button'], [role='tab'], [role='radio']"
+        )).filter(button => {
+            const rect = button.getBoundingClientRect();
             return rect.width > 0 && rect.height > 0 &&
-                style.display !== 'none' && style.visibility !== 'hidden';
-        };
-        const candidates = new Set();
-        for (const anchor of document.querySelectorAll('label, span, div, input, [role="checkbox"], [role="switch"]')) {
-            if (!visible(anchor)) continue;
-            if (![anchor.innerText || anchor.textContent, anchor.getAttribute('aria-label'),
-                  anchor.getAttribute('name')].some((value) => normalize(value) === 'flat')) continue;
-            if (anchor.matches(selector)) candidates.add(anchor);
-            if (anchor.control && anchor.control.matches(selector)) candidates.add(anchor.control);
-            // Stop at the first small container containing a single checkbox.
-            // Never guess among neighbouring Advanced and Flat controls.
-            for (let root = anchor, depth = 0; root && depth < 3; root = root.parentElement, depth++) {
-                const controls = Array.from(root.querySelectorAll(selector));
-                if (controls.length > 1) break;
-                if (controls.length === 1) {
-                    candidates.add(controls[0]);
-                    break;
-                }
+                getComputedStyle(button).visibility !== 'hidden';
+        });
+        for (const [mode, names] of Object.entries(labels)) {
+            const matches = buttons.filter(button => [
+                button.innerText || button.textContent, button.getAttribute('aria-label'),
+                button.getAttribute('title')
+            ].some(value => names.includes(normalize(value))));
+            if (matches.length !== 1) {
+                modes[mode] = {found: false, error: matches.length ? 'ambiguous' : 'missing'};
+                continue;
             }
+            const button = matches[0];
+            const state = modes[mode] = {found: true, ...readState(button)};
+            if (mode !== clickMode || state.selected !== false) continue;
+            if (button.disabled || button.getAttribute('aria-disabled') === 'true') {
+                state.error = 'disabled';
+                continue;
+            }
+            button.click();
+            state.clicked = true;
         }
-        if (candidates.size !== 1) return {ready: false, error: 'Flat checkbox missing or ambiguous'};
-        const control = Array.from(candidates)[0];
-        const native = control.matches("input[type='checkbox']");
-        const aria = control.getAttribute('aria-checked');
-        const checked = native ? control.checked : aria === 'true' ? true : aria === 'false' ? false : null;
-        if (checked === null) return {ready: false, error: 'Flat checkbox state unreadable'};
-        if (checked === target) return {ready: true, enabled: checked};
-        if (control.disabled || control.getAttribute('aria-disabled') === 'true') {
-            return {ready: false, error: 'Flat checkbox disabled'};
-        }
-        control.click();
-        return {ready: false, changed: true};
-        """, enabled)
+    }
+    scan('.s3-business-playground__category', garments);
+    scan('.s3-business-playground__quality', qualities);
+    return modes;
+    """, GARMENT_LABELS, QUALITY_LABELS, click_mode)
 
+
+def _selected_mode(states, labels):
+    selected = [mode for mode in labels if states[mode].get('selected') is True]
+    return selected[0] if len(selected) == 1 else None
+
+
+def read_generation_option_state(driver):
+    states = _playground_modes(driver)
+    garment = _selected_mode(states, GARMENT_LABELS)
+    quality = _selected_mode(states, QUALITY_LABELS)
+    return {
+        'garment_mode_selected': garment,
+        'garment_mode_state_source': states[garment].get('source') if garment else None,
+        'quality_mode_selected': quality,
+        'quality_mode_state_source': states[quality].get('source') if quality else None,
+        'turbo_enabled': states['turbo'].get('selected'),
+        'turbo_state_source': states['turbo'].get('source'),
+        **{f'{mode}_found': state['found'] for mode, state in states.items()},
+    }
+
+
+def _ensure_playground_mode(driver, mode, labels):
+    if mode not in labels:
+        raise ValueError(f'Unknown Playground mode: {mode}')
+    clicked = False
     last_state = None
 
     def confirmed(current):
-        nonlocal last_state
-        last_state = set_and_read(current)
-        return last_state if isinstance(last_state, dict) and last_state.get('ready') else False
+        nonlocal clicked, last_state
+        states = _playground_modes(current, None if clicked else mode)
+        target = states[mode]
+        clicked = clicked or target.get('clicked', False)
+        selected = _selected_mode(states, labels)
+        last_state = {**target, 'selected_label': selected, 'clicked': clicked}
+        if selected != mode:
+            return False
+        return {**last_state, 'state_source': target['source']}
+
+    try:
+        return WebDriverWait(driver, 10, poll_frequency=0.25).until(confirmed)
+    except TimeoutException as exc:
+        raise Exception(f"Nie udalo sie potwierdzic wyboru {mode}: {last_state}") from exc
+
+
+def ensure_garment_site_mode(driver, desired_mode):
+    return _ensure_playground_mode(driver, desired_mode, GARMENT_LABELS)
+
+
+def ensure_generation_mode_setting(driver, mode):
+    return _ensure_playground_mode(driver, mode.lower(), QUALITY_LABELS)
+
+
+def ensure_flat_generation_setting(driver, enabled):
+    """Confirm the garment checkbox even when the requested value is False."""
+    last_state = None
+    clicked = False
+
+    def confirmed(current):
+        nonlocal last_state, clicked
+        last_state = current.execute_script(r"""
+        const [target, alreadyClicked] = arguments;
+        const root = document.querySelector('.s3-business-playground__category') || document;
+        const selector = "input[type='checkbox'], [role='checkbox'], [role='switch']";
+        const labels = ['flat', 'flat lay', 'flat lay garment', 'ubranie na płasko'];
+        const normalize = value => String(value || '').toLowerCase()
+            .replace(/[\s_\u2010-\u2015-]+/g, ' ').trim();
+        const candidates = new Set();
+        for (const anchor of root.querySelectorAll('label, span, div, ' + selector)) {
+            const rect = anchor.getBoundingClientRect();
+            if (!rect.width || !rect.height || getComputedStyle(anchor).visibility === 'hidden') continue;
+            if (![anchor.innerText || anchor.textContent, anchor.getAttribute('aria-label'),
+                  anchor.getAttribute('name')].some(value => labels.includes(normalize(value)))) continue;
+            const control = anchor.matches(selector) ? anchor : anchor.control;
+            if (control && root.contains(control) && control.matches(selector)) {
+                candidates.add(control);
+                continue;
+            }
+            // Joy may render the caption and the input in separate spans.
+            for (let box = anchor; box && box !== root; box = box.parentElement) {
+                if (!labels.includes(normalize(box.innerText || box.textContent))) break;
+                const controls = box.querySelectorAll(selector);
+                if (controls.length === 1) candidates.add(controls[0]);
+                if (controls.length) break;
+            }
+        }
+        if (candidates.size !== 1)
+            return {error: 'Flat checkbox missing or ambiguous', matches: candidates.size};
+        const [control] = candidates;
+        const aria = control.getAttribute('aria-checked');
+        const checked = control.matches("input[type='checkbox']") ? control.checked :
+            aria === 'true' ? true : aria === 'false' ? false : null;
+        if (checked === null) return {error: 'Flat checkbox state unreadable'};
+        if (checked === target) return {ready: true, enabled: checked};
+        if (alreadyClicked) return {error: 'Waiting for Flat checkbox update'};
+        if (control.disabled || control.getAttribute('aria-disabled') === 'true')
+            return {error: 'Flat checkbox disabled'};
+        control.click();
+        return {clicked: true};
+        """, enabled, clicked)
+        clicked = clicked or last_state.get('clicked', False)
+        return last_state if last_state.get('ready') else False
 
     try:
         state = WebDriverWait(driver, 10, poll_frequency=0.25).until(confirmed)
     except TimeoutException as exc:
         raise Exception(f"Nie udalo sie ustawic Flat={enabled}: {last_state}") from exc
     return state['enabled']
-
-
-def ensure_generation_mode_setting(driver, mode):
-    """Select a generation mode and confirm it after React rerenders."""
-    last_state = None
-
-    def confirmed(current):
-        nonlocal last_state
-        last_state = current.execute_script("""
-        const label = arguments[0];
-        const normalize = (value) => String(value || '').trim().toLowerCase();
-        const controls = Array.from(document.querySelectorAll(
-            "button, [role='button'], [role='tab'], [role='radio']"
-        )).filter((el) => {
-            const rect = el.getBoundingClientRect();
-            return rect.width > 0 && rect.height > 0 &&
-                window.getComputedStyle(el).visibility !== 'hidden' &&
-                [el.textContent, el.getAttribute('aria-label')].some(
-                    (value) => normalize(value) === normalize(label)
-                );
-        });
-        if (controls.length !== 1) return {error: label + ' button missing or ambiguous'};
-        const control = controls[0];
-        let selected = null;
-        for (const attr of ['aria-pressed', 'aria-selected', 'aria-checked']) {
-            const value = control.getAttribute(attr);
-            if (value === 'true' || value === 'false') {
-                selected = value === 'true';
-                break;
-            }
-        }
-        if (selected === null) {
-            const state = control.getAttribute('data-state');
-            if (['on', 'active', 'selected', 'checked'].includes(state)) selected = true;
-            if (['off', 'inactive', 'unchecked'].includes(state)) selected = false;
-        }
-        if (selected === null) {
-            const classes = Array.from(control.classList);
-            if (classes.some((value) => ['Mui-selected', 'selected', 'active'].includes(value) ||
-                value.endsWith('-variantSolid'))) selected = true;
-            else if (classes.some((value) => value.endsWith('-variantPlain') ||
-                value.endsWith('-variantOutlined'))) selected = false;
-        }
-        if (control.disabled || control.getAttribute('aria-disabled') === 'true') {
-            return {error: label + ' button disabled'};
-        }
-        if (selected === true) return {ready: true};
-        if (selected === null) return {error: label + ' selection state unreadable'};
-        control.click();
-        return {changed: true};
-        """, mode)
-        return isinstance(last_state, dict) and last_state.get('ready', False)
-
-    try:
-        WebDriverWait(driver, 10, poll_frequency=0.25).until(confirmed)
-    except TimeoutException as exc:
-        raise Exception(f"Could not select {mode}: {last_state}") from exc
 
 
 def ensure_premium_generation_setting(driver):
@@ -1404,29 +1318,13 @@ def configure_generation_options(driver, metadata):
     print(f"  OK Flat={metadata['flat_enabled']}")
 
     option_state = read_generation_option_state(driver)
-    if option_state:
-        metadata["garment_mode_selected"] = (
-            option_state.get("garment_mode_selected") or metadata["garment_mode_selected"]
-        )
-        metadata["garment_mode_state_source"] = (
-            option_state.get("garment_mode_state_source") or metadata["garment_mode_state_source"]
-        )
-        metadata["quality_mode_selected"] = option_state.get("quality_mode_selected")
-        metadata["quality_mode_state_source"] = option_state.get("quality_mode_state_source")
-        metadata["turbo_enabled"] = option_state.get("turbo_enabled")
-        metadata["turbo_state_source"] = option_state.get("turbo_state_source")
+    for key in ("garment_mode_selected", "garment_mode_state_source", "quality_mode_selected",
+                "quality_mode_state_source", "turbo_enabled", "turbo_state_source"):
+        metadata[key] = option_state[key]
 
-    if TURBO_ENABLED:
-        # Read the selected mode directly; the legacy reader scans neighbours.
-        metadata["quality_mode_selected"] = "turbo"
-        metadata["quality_mode_state_source"] = "turbo_button_confirmed"
-        metadata["turbo_enabled"] = True
-        metadata["turbo_state_source"] = "turbo_button_confirmed"
-    elif PREMIUM_ENABLED:
-        # The legacy reader also scans neighbouring controls; use the state
-        # confirmed directly on the Premium button for quality metadata.
-        metadata["quality_mode_selected"] = "premium"
-        metadata["quality_mode_state_source"] = "premium_button_confirmed"
+    requested_mode = metadata.get("garment_mode_requested")
+    if requested_mode and option_state["garment_mode_selected"] != requested_mode:
+        raise Exception(f"Po ustawieniu opcji zmienil sie tryb odziezy: {option_state}")
 
     if advanced_state:
         metadata["advanced_enabled"] = advanced_state.get("advanced_enabled")
@@ -1449,327 +1347,6 @@ def configure_generation_options(driver, metadata):
         )
 
     return option_state
-
-def ensure_garment_site_mode(driver, desired_mode):
-    mode_state = driver.execute_script("""
-    const desiredLabel = String(arguments[0] || '').replace(/\\s+/g, ' ').trim().toLowerCase();
-    const clickIfNeeded = arguments[1];
-
-    const normalize = (value) => String(value || '').replace(/\\s+/g, ' ').trim().toLowerCase();
-
-    const isVisible = (el) => {
-        if (!el) return false;
-        const style = window.getComputedStyle(el);
-        const rect = el.getBoundingClientRect();
-        return style.display !== 'none' && style.visibility !== 'hidden' &&
-            rect.width > 0 && rect.height > 0;
-    };
-
-    const unique = (elements) => {
-        const seen = new Set();
-        const result = [];
-        for (const el of elements) {
-            if (!el || seen.has(el)) continue;
-            seen.add(el);
-            result.push(el);
-        }
-        return result;
-    };
-
-    const labelMatches = (el, label) => {
-        const text = normalize(el.innerText || el.textContent);
-        const ariaLabel = normalize(el.getAttribute && el.getAttribute('aria-label'));
-        const title = normalize(el.getAttribute && el.getAttribute('title'));
-        return text === label || text.startsWith(label + ' ') || ariaLabel === label || title === label;
-    };
-
-    const getAnchors = (label) => {
-        const candidates = Array.from(document.querySelectorAll(
-            "button, label, [role='button'], [role='tab'], [role='radio'], div, span"
-        ));
-        return candidates.filter((el) => isVisible(el) && labelMatches(el, label));
-    };
-
-    const getControlsForAnchor = (anchor) => unique([
-        anchor.closest && anchor.closest('button'),
-        anchor.closest && anchor.closest('label'),
-        anchor.closest && anchor.closest("[role='button']"),
-        anchor.closest && anchor.closest("[role='tab']"),
-        anchor.closest && anchor.closest("[role='radio']"),
-        anchor,
-        anchor.parentElement,
-        anchor.previousElementSibling,
-        anchor.nextElementSibling,
-        anchor.parentElement && anchor.parentElement.parentElement,
-    ].filter(Boolean)).filter(isVisible);
-
-    const readState = (root) => {
-        if (!root) return null;
-
-        const nodes = unique([
-            root,
-            ...root.querySelectorAll(
-                "input[type='radio'], [role='tab'], [role='radio'], [aria-selected], [aria-checked], [aria-pressed], [data-state]"
-            ),
-        ]);
-
-        for (const node of nodes) {
-            if (!node) continue;
-
-            if (node.matches && node.matches("input[type='radio']")) {
-                return { selected: Boolean(node.checked), source: 'input.checked' };
-            }
-
-            const ariaSelected = normalize(node.getAttribute && node.getAttribute('aria-selected'));
-            if (ariaSelected === 'true' || ariaSelected === 'false') {
-                return { selected: ariaSelected === 'true', source: 'aria-selected' };
-            }
-
-            const ariaChecked = normalize(node.getAttribute && node.getAttribute('aria-checked'));
-            if (ariaChecked === 'true' || ariaChecked === 'false') {
-                return { selected: ariaChecked === 'true', source: 'aria-checked' };
-            }
-
-            const ariaPressed = normalize(node.getAttribute && node.getAttribute('aria-pressed'));
-            if (ariaPressed === 'true' || ariaPressed === 'false') {
-                return { selected: ariaPressed === 'true', source: 'aria-pressed' };
-            }
-
-            const dataState = normalize(node.getAttribute && node.getAttribute('data-state'));
-            if (['checked', 'on', 'active', 'selected'].includes(dataState)) {
-                return { selected: true, source: 'data-state' };
-            }
-            if (['unchecked', 'off'].includes(dataState)) {
-                return { selected: false, source: 'data-state' };
-            }
-
-            const className = normalize(node.className);
-            if (['mui-selected', 'selected', 'active', 'checked', 'current'].some((token) => className.includes(token))) {
-                return { selected: true, source: 'class' };
-            }
-        }
-
-        return null;
-    };
-
-    const labels = ['upper', 'lower', 'full'];
-
-    const scanLabel = (label) => {
-        const anchors = getAnchors(label);
-        for (const anchor of anchors) {
-            for (const control of getControlsForAnchor(anchor)) {
-                const state = readState(control);
-                if (state) {
-                    return { found: true, selected: state.selected, source: state.source };
-                }
-            }
-        }
-
-        return { found: anchors.length > 0, selected: null, source: null };
-    };
-
-    const scanAll = () => {
-        const states = {};
-        for (const label of labels) {
-            states[label] = scanLabel(label);
-        }
-        return states;
-    };
-
-    let states = scanAll();
-    if (!states[desiredLabel] || !states[desiredLabel].found) {
-        return {
-            found: false,
-            selected: false,
-            clicked: false,
-            state_source: null,
-            selected_label: null,
-        };
-    }
-
-    const getSelectedLabel = () => labels.find((label) => states[label] && states[label].selected === true) || null;
-    let selectedLabel = getSelectedLabel();
-
-    if (selectedLabel === desiredLabel) {
-        return {
-            found: true,
-            selected: true,
-            clicked: false,
-            state_source: states[desiredLabel].source,
-            selected_label: selectedLabel,
-        };
-    }
-
-    if (!clickIfNeeded) {
-        return {
-            found: true,
-            selected: states[desiredLabel].selected,
-            clicked: false,
-            state_source: states[desiredLabel].source,
-            selected_label: selectedLabel,
-        };
-    }
-
-    let clickedAny = false;
-    for (const anchor of getAnchors(desiredLabel)) {
-        for (const control of getControlsForAnchor(anchor)) {
-            try {
-                control.scrollIntoView({ block: 'center', inline: 'center' });
-                control.click();
-                clickedAny = true;
-                states = scanAll();
-                selectedLabel = getSelectedLabel();
-                if (selectedLabel === desiredLabel) {
-                    return {
-                        found: true,
-                        selected: true,
-                        clicked: true,
-                        state_source: states[desiredLabel].source,
-                        selected_label: selectedLabel,
-                    };
-                }
-            } catch (error) {
-                // Try the next candidate.
-            }
-        }
-    }
-
-    states = scanAll();
-    selectedLabel = getSelectedLabel();
-    return {
-        found: true,
-        selected: selectedLabel === desiredLabel,
-        clicked: clickedAny,
-        state_source: states[desiredLabel].source,
-        selected_label: selectedLabel,
-    };
-    """, desired_mode, True)
-
-    if not mode_state or not mode_state.get("found"):
-        raise Exception(f"Nie znaleziono przycisku trybu odziezy: {desired_mode}")
-
-    if mode_state.get("selected") is True:
-        return mode_state
-
-    if mode_state.get("clicked"):
-        time.sleep(1)
-        mode_state = driver.execute_script("""
-        const desiredLabel = String(arguments[0] || '').replace(/\\s+/g, ' ').trim().toLowerCase();
-        const normalize = (value) => String(value || '').replace(/\\s+/g, ' ').trim().toLowerCase();
-        const isVisible = (el) => {
-            if (!el) return false;
-            const style = window.getComputedStyle(el);
-            const rect = el.getBoundingClientRect();
-            return style.display !== 'none' && style.visibility !== 'hidden' &&
-                rect.width > 0 && rect.height > 0;
-        };
-        const unique = (elements) => {
-            const seen = new Set();
-            const result = [];
-            for (const el of elements) {
-                if (!el || seen.has(el)) continue;
-                seen.add(el);
-                result.push(el);
-            }
-            return result;
-        };
-        const labelMatches = (el, label) => {
-            const text = normalize(el.innerText || el.textContent);
-            const ariaLabel = normalize(el.getAttribute && el.getAttribute('aria-label'));
-            const title = normalize(el.getAttribute && el.getAttribute('title'));
-            return text === label || text.startsWith(label + ' ') || ariaLabel === label || title === label;
-        };
-        const getAnchors = (label) => {
-            const candidates = Array.from(document.querySelectorAll(
-                "button, label, [role='button'], [role='tab'], [role='radio'], div, span"
-            ));
-            return candidates.filter((el) => isVisible(el) && labelMatches(el, label));
-        };
-        const getControlsForAnchor = (anchor) => unique([
-            anchor.closest && anchor.closest('button'),
-            anchor.closest && anchor.closest('label'),
-            anchor.closest && anchor.closest("[role='button']"),
-            anchor.closest && anchor.closest("[role='tab']"),
-            anchor.closest && anchor.closest("[role='radio']"),
-            anchor,
-            anchor.parentElement,
-            anchor.previousElementSibling,
-            anchor.nextElementSibling,
-            anchor.parentElement && anchor.parentElement.parentElement,
-        ].filter(Boolean)).filter(isVisible);
-        const readState = (root) => {
-            if (!root) return null;
-            const nodes = unique([
-                root,
-                ...root.querySelectorAll(
-                    "input[type='radio'], [role='tab'], [role='radio'], [aria-selected], [aria-checked], [aria-pressed], [data-state]"
-                ),
-            ]);
-            for (const node of nodes) {
-                if (!node) continue;
-                if (node.matches && node.matches("input[type='radio']")) {
-                    return { selected: Boolean(node.checked), source: 'input.checked' };
-                }
-                const ariaSelected = normalize(node.getAttribute && node.getAttribute('aria-selected'));
-                if (ariaSelected === 'true' || ariaSelected === 'false') {
-                    return { selected: ariaSelected === 'true', source: 'aria-selected' };
-                }
-                const ariaChecked = normalize(node.getAttribute && node.getAttribute('aria-checked'));
-                if (ariaChecked === 'true' || ariaChecked === 'false') {
-                    return { selected: ariaChecked === 'true', source: 'aria-checked' };
-                }
-                const ariaPressed = normalize(node.getAttribute && node.getAttribute('aria-pressed'));
-                if (ariaPressed === 'true' || ariaPressed === 'false') {
-                    return { selected: ariaPressed === 'true', source: 'aria-pressed' };
-                }
-                const dataState = normalize(node.getAttribute && node.getAttribute('data-state'));
-                if (['checked', 'on', 'active', 'selected'].includes(dataState)) {
-                    return { selected: true, source: 'data-state' };
-                }
-                if (['unchecked', 'off'].includes(dataState)) {
-                    return { selected: false, source: 'data-state' };
-                }
-                const className = normalize(node.className);
-                if (['mui-selected', 'selected', 'active', 'checked', 'current'].some((token) => className.includes(token))) {
-                    return { selected: true, source: 'class' };
-                }
-            }
-            return null;
-        };
-        const labels = ['upper', 'lower', 'full'];
-        const states = {};
-        for (const label of labels) {
-            states[label] = { found: false, selected: null, source: null };
-            const anchors = getAnchors(label);
-            for (const anchor of anchors) {
-                for (const control of getControlsForAnchor(anchor)) {
-                    const state = readState(control);
-                    if (state) {
-                        states[label] = { found: true, selected: state.selected, source: state.source };
-                        break;
-                    }
-                }
-                if (states[label].found && states[label].selected !== null) {
-                    break;
-                }
-            }
-            if (!states[label].found) {
-                states[label].found = anchors.length > 0;
-            }
-        }
-        const selectedLabel = labels.find((label) => states[label] && states[label].selected === true) || null;
-        return {
-            found: states[desiredLabel] ? states[desiredLabel].found : false,
-            selected: selectedLabel === desiredLabel,
-            clicked: false,
-            state_source: states[desiredLabel] ? states[desiredLabel].source : null,
-            selected_label: selectedLabel,
-        };
-        """, desired_mode)
-        if mode_state and mode_state.get("selected") is True:
-            return mode_state
-
-    raise Exception(f"Nie udalo sie potwierdzic wyboru trybu odziezy: {desired_mode}")
 
 def capture_option_confirmation(driver, filepath):
     control_elements = driver.execute_script("""
