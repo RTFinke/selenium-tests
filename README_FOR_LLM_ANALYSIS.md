@@ -132,15 +132,15 @@ Run `npm test` for offline regression checks. Tests use mocked AI responses and 
 ### Advanced Premium with a custom prompt
 
 1. In **Actions → Siz3r Model Tests → Run workflow**, select the `openAi` branch.
-2. Set `generation_profile` to `advanced_premium`. Leave `turbo` off. The separate `premium` checkbox is optional for this profile.
-3. Enter your instructions in `premium_prompt`. The same prompt applies to every try-on in this run. Leave it blank to let the Playground generate garment instructions automatically.
+2. Leave `generation_profile` on `default` and `turbo` off.
+3. Enter instructions in `premium_prompt`. This enables Advanced Premium for every try-on, whether or not you check `premium`. To use the Advanced Premium switch with automatic garment instructions, select `advanced_premium` and leave the prompt blank.
 
-Selenium enables **Advanced**, turns on **Premium mode** in the panel, and confirms the **Prompt** field before generating. This profile leaves the segmentation and steps controls alone. If a control is unavailable or the prompt fails to persist, Selenium stops that try-on before submitting it. Supplying a prompt with another profile is rejected.
+Selenium enables **Advanced**, turns on **Premium mode** in the panel, and confirms the **Prompt** field before generating. If a control is unavailable or the prompt fails to persist, Selenium stops that try-on before submitting it. Turbo and the `advanced_segmentation_free_30` profile are incompatible with custom prompts. The workflow checks these settings before starting the Grid and includes any configuration error in the results ZIP.
 
 With Selenium Grid running locally, you can start a run from PowerShell using these settings.
 
 ```powershell
-$env:TEST_GENERATION_PROFILE = 'advanced_premium'
+$env:TEST_GENERATION_PROFILE = 'default'
 $env:TEST_PREMIUM_PROMPT = 'Keep the original hip-length hem, plaid pattern and button spacing.'
 python test_business.py
 ```
@@ -149,7 +149,7 @@ The results record the switch state, whether a custom prompt was applied, and it
 
 ### Other generation options
 
-- Check `premium` with the `default` profile to select the regular Premium quality button. Locally, use `TEST_PREMIUM=true`.
+- Check `premium` with the `default` profile and an empty prompt to select the regular Premium quality button. Locally, use `TEST_PREMIUM=true`.
 - Check `turbo` in the manual-run form to select Turbo before every try-on, or set `TEST_TURBO=true` locally. Leave `premium` unchecked: enabling both modes is rejected before the run starts. Unchecked Turbo preserves the site's current mode. The test confirms Turbo selection before generating and records `turbo_requested`, `turbo_enabled`, and the selected quality mode in results.
 - `Siz3r Model Tests` should run with `ANALYZE_SOURCE_DIR=test_results_upper,test_results_lower,test_results_full` and `ANALYSIS_REPORT_MODE=gallery` so `outputs/index.html` is just the generation gallery
 - The `run_keys` field accepts `upper`, `lower`, and `full`. Leave it blank to run all three, or provide a comma-separated subset such as `upper,lower`.

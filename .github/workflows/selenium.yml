@@ -1,5 +1,9 @@
 name: Siz3r Model Tests
-run-name: "runs=${{ inputs.run_keys || 'all' }} | pairing=${{ inputs.pairing_mode }} | cap=${{ inputs.garments_per_person || 'default' }} | profile=${{ inputs.generation_profile }} | premium=${{ inputs.generation_profile == 'advanced_premium' || inputs.premium }} | turbo=${{ inputs.turbo }} | flat=${{ inputs.flat }} | reuse=${{ inputs.reuse_browser_session }}"
+run-name: >-
+  runs=${{ inputs.run_keys || 'all' }} | pairing=${{ inputs.pairing_mode }} | cap=${{ inputs.garments_per_person || 'default' }}
+  | profile=${{ inputs.generation_profile == 'default' && inputs.premium_prompt != '' && 'advanced_premium' || inputs.generation_profile }}
+  | premium=${{ inputs.generation_profile == 'advanced_premium' || inputs.premium || inputs.premium_prompt != '' }}
+  | turbo=${{ inputs.turbo }} | flat=${{ inputs.flat }} | reuse=${{ inputs.reuse_browser_session }}
 
 on:
   workflow_dispatch:
@@ -34,12 +38,12 @@ on:
           - advanced_segmentation_free_30
           - advanced_premium
       premium_prompt:
-        description: "For advanced_premium only. Enter a prompt for every try-on or leave blank for automatic instructions."
+        description: "Enter a prompt to enable Advanced Premium automatically with the default profile. Applies to every try-on."
         required: false
         default: ""
         type: string
       premium:
-        description: Select regular Premium. The advanced_premium profile enables Premium automatically.
+        description: "Select regular Premium when the prompt is blank. A custom prompt enables Advanced Premium either way."
         required: false
         default: false
         type: boolean
@@ -90,6 +94,7 @@ jobs:
         run: npm ci
 
       - name: Run tests
+        id: generation
         env:
           HEADLESS: "true"
           PYTHON_BIN: python
@@ -107,6 +112,17 @@ jobs:
           TEST_REUSE_BROWSER_SESSION: ${{ inputs.reuse_browser_session }}
           FAIL_ON_TEST_FAILURES: "false"
         run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          try:
+              from test_business import GENERATION_PROFILE
+          except ValueError as exc:
+              Path("configuration-error.txt").write_text(str(exc) + "\n", encoding="utf-8")
+              raise
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"profile={GENERATION_PROFILE}", file=output)
+          PY
           chmod +x run_selenium.sh
           ./run_selenium.sh
 
@@ -122,7 +138,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: siz3r-${{ inputs.run_keys || 'all' }}-${{ inputs.generation_profile }}-results
+          name: siz3r-${{ inputs.run_keys || 'all' }}-${{ steps.generation.outputs.profile || inputs.generation_profile }}-results
           if-no-files-found: warn
           retention-days: 30
           path: |
@@ -130,5 +146,6 @@ jobs:
             test_results_lower/
             test_results_full/
             test_results_summary.json
+            configuration-error.txt
             selenium-grid-logs.txt
             outputs/index.html

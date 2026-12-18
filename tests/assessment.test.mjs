@@ -1148,8 +1148,15 @@ test("the Selenium workflow passes Advanced Premium prompts as data and labels r
   const run = workflow.jobs["test-all-models"].steps.find(step => step.name === "Run tests");
   assert.equal(run.env.TEST_PREMIUM_PROMPT, "${{ inputs.premium_prompt }}");
   assert.equal(run.env.TEST_GENERATION_PROFILE, "${{ inputs.generation_profile }}");
-  assert.doesNotMatch(run.run + workflow["run-name"], /premium_prompt/);
-  assert.match(workflow["run-name"], /premium=\$\{\{ inputs\.generation_profile == 'advanced_premium' \|\| inputs\.premium \}\}/);
+  assert.doesNotMatch(run.run, /inputs\.premium_prompt/);
+  const title = workflow["run-name"];
+  assert.doesNotMatch(title.replaceAll("inputs.premium_prompt != ''", ""), /premium_prompt/);
+  assert.match(title, /profile=.*inputs\.premium_prompt != '' && 'advanced_premium'/);
+  assert.match(title, /premium=.*inputs\.premium_prompt != ''/);
+  assert.match(run.run, /from test_business import GENERATION_PROFILE[\s\S]*GITHUB_OUTPUT[\s\S]*run_selenium\.sh/);
+  const upload = workflow.jobs["test-all-models"].steps.find(step => step.uses?.startsWith("actions/upload-artifact@"));
+  assert(upload.with.name.includes(`steps.${run.id}.outputs.profile`));
+  assert(upload.with.path.includes("configuration-error.txt"));
   assert.equal(artifactDetails({ name: "siz3r-all-advanced_premium-results" }).profile, "advanced_premium");
 });
 

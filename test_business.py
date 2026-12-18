@@ -92,8 +92,11 @@ if GENERATION_PROFILE not in ALLOWED_GENERATION_PROFILES:
         f"TEST_GENERATION_PROFILE must be one of: {allowed_profiles}. Got: {GENERATION_PROFILE}"
     )
 
-if PREMIUM_PROMPT and GENERATION_PROFILE != ADVANCED_PREMIUM_PROFILE:
-    raise ValueError("A premium prompt requires TEST_GENERATION_PROFILE=advanced_premium.")
+if PREMIUM_PROMPT:
+    if GENERATION_PROFILE == ADVANCED_GENERATION_PROFILE:
+        raise ValueError("A premium prompt cannot be combined with segmentation_free. Choose default or advanced_premium.")
+    # The regular Premium button cannot submit a prompt. Use the switch inside Advanced.
+    GENERATION_PROFILE = ADVANCED_PREMIUM_PROFILE
 
 if GENERATION_PROFILE == ADVANCED_PREMIUM_PROFILE and TURBO_ENABLED:
     raise ValueError("Disable TEST_TURBO to use advanced_premium.")

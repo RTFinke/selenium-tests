@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import os
+import runpy
 import tempfile
 import unittest
 from pathlib import Path
@@ -108,6 +109,25 @@ ADVANCED_PANEL = """
   };
 </script>
 """
+
+
+class GenerationProfileTest(unittest.TestCase):
+    def profile(self, prompt, premium='false', profile='default', turbo='false'):
+        with patch.dict(os.environ, TEST_GENERATION_PROFILE=profile, TEST_PREMIUM_PROMPT=prompt,
+                        TEST_PREMIUM=premium, TEST_TURBO=turbo):
+            return runpy.run_path(suite.__file__)['GENERATION_PROFILE']
+
+    def test_default_profile_promotes_a_custom_prompt(self):
+        for premium in ('true', 'false'):
+            self.assertEqual(self.profile('Preserve the hem.', premium), 'advanced_premium')
+            self.assertEqual(self.profile('  ', premium), 'default')
+        self.assertEqual(self.profile('', profile='advanced_premium'), 'advanced_premium')
+
+    def test_incompatible_prompt_settings_are_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'TURBO'):
+            self.profile('Preserve the hem.', turbo='true')
+        with self.assertRaisesRegex(ValueError, 'segmentation_free'):
+            self.profile('Preserve the hem.', profile='advanced_segmentation_free_30')
 
 
 class PlaygroundTest(unittest.TestCase):
