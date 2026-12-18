@@ -129,12 +129,32 @@ Run `npm test` for offline regression checks. Tests use mocked AI responses and 
 
 ## Generation settings
 
-- Check `premium` in the `Siz3r Model Tests` manual-run form to select Premium before every try-on. Unchecked (the default) preserves the site's quality default. Locally, use `TEST_PREMIUM=true`. Premium is selected before Advanced settings, and the test fails before generation if the Premium button is missing, disabled, or its selection cannot be confirmed.
+### Advanced Premium with a custom prompt
+
+1. In **Actions → Siz3r Model Tests → Run workflow**, select the `openAi` branch.
+2. Set `generation_profile` to `advanced_premium`. Leave `turbo` off. The separate `premium` checkbox is optional for this profile.
+3. Enter your instructions in `premium_prompt`. The same prompt applies to every try-on in this run. Leave it blank to let the Playground generate garment instructions automatically.
+
+Selenium enables **Advanced**, turns on **Premium mode** in the panel, and confirms the **Prompt** field before generating. This profile leaves the segmentation and steps controls alone. If a control is unavailable or the prompt fails to persist, Selenium stops that try-on before submitting it. Supplying a prompt with another profile is rejected.
+
+With Selenium Grid running locally, you can start a run from PowerShell using these settings.
+
+```powershell
+$env:TEST_GENERATION_PROFILE = 'advanced_premium'
+$env:TEST_PREMIUM_PROMPT = 'Keep the original hip-length hem, plaid pattern and button spacing.'
+python test_business.py
+```
+
+The results record the switch state, whether a custom prompt was applied, and its SHA-256 hash. GitHub workflow inputs are visible to people with access to the run, so keep secrets out of the prompt.
+
+### Other generation options
+
+- Check `premium` with the `default` profile to select the regular Premium quality button. Locally, use `TEST_PREMIUM=true`.
 - Check `turbo` in the manual-run form to select Turbo before every try-on, or set `TEST_TURBO=true` locally. Leave `premium` unchecked: enabling both modes is rejected before the run starts. Unchecked Turbo preserves the site's current mode. The test confirms Turbo selection before generating and records `turbo_requested`, `turbo_enabled`, and the selected quality mode in results.
 - `Siz3r Model Tests` should run with `ANALYZE_SOURCE_DIR=test_results_upper,test_results_lower,test_results_full` and `ANALYSIS_REPORT_MODE=gallery` so `outputs/index.html` is just the generation gallery
 - The `run_keys` field accepts `upper`, `lower`, and `full`. Leave it blank to run all three, or provide a comma-separated subset such as `upper,lower`.
 - In the `Siz3r Model Tests` manual-run form, select `generation_profile=advanced_segmentation_free_30` to enable Advanced mode, select `segmentation_free`, and set `steps` to `30` before every try-on. Leave it as `default` to preserve the existing site defaults.
-- Check `flat` in the manual-run form to enable Flat before every try-on, with either generation profile. Unchecked (the default) explicitly disables Flat. Locally, use `TEST_FLAT=true`. The test verifies the checkbox state and fails before generating if it cannot confirm it; results record `flat_requested` and `flat_enabled`.
+- Check `flat` to enable Flat before every try-on with any generation profile. Locally, use `TEST_FLAT=true`. The test verifies the checkbox state and records `flat_requested` and `flat_enabled`.
 - On GitHub, select the remote `openAi` branch under **Run workflow > Use workflow from**, or use `gh workflow run selenium.yml --ref openAi -F flat=true`. The local `fashn` branch tracks `origin/openAi`.
 
 ## Results structure

@@ -1,6 +1,7 @@
 """Offline Chrome tests. Run python -m unittest discover -s tests -p test_playground.py"""
 
 import base64
+import hashlib
 import json
 import os
 import tempfile
@@ -74,6 +75,40 @@ PLAYGROUND = """
 </script>
 """
 
+ADVANCED_PANEL = """
+<section id="settings" hidden>
+  <h2>Advanced mode</h2>
+  <label><input type="checkbox" id="segmentation">segmentation_free</label>
+  <label for="mode">Premium mode</label>
+  <span><input type="checkbox" role="switch" id="mode"></span>
+  <label for="description">Item description</label>
+  <textarea id="description">Original description</textarea>
+  <label for="instructions">Prompt</label>
+  <textarea id="instructions" disabled></textarea>
+  <textarea aria-hidden="true" aria-label="Prompt" style="visibility:hidden"></textarea>
+</section>
+<script>
+  const advanced = document.querySelector('#advanced');
+  const mode = document.querySelector('#mode');
+  const field = document.querySelector('#instructions');
+  advanced.onchange = () => {
+    clicks.push('Advanced');
+    document.querySelectorAll('.s3-business-playground__quality button')
+      .forEach(b => b.disabled = advanced.checked);
+    setTimeout(() => document.querySelector('#settings').hidden = !advanced.checked, 50);
+  };
+  mode.onchange = () => {
+    clicks.push('Premium mode');
+    field.disabled = !mode.checked;
+  };
+  field.oninput = () => {
+    clicks.push('Prompt');
+    window.sentPrompt = field.value;
+    field.replaceWith(field.cloneNode(true));
+  };
+</script>
+"""
+
 
 class PlaygroundTest(unittest.TestCase):
     @classmethod
@@ -88,6 +123,52 @@ class PlaygroundTest(unittest.TestCase):
 
     def load(self, html):
         self.driver.get('data:text/html;charset=utf-8,' + quote(html))
+
+    def test_advanced_premium_prompt_and_session_reuse(self):
+        self.load(PLAYGROUND + ADVANCED_PANEL)
+        prompt = "Keep the jacket's length.\nŻakiet w kratę — $5 \"buttons\"."
+        with patch.multiple(suite, GENERATION_PROFILE='advanced_premium', PREMIUM_PROMPT=prompt,
+                            TURBO_ENABLED=False, FLAT_ENABLED=False):
+            for premium in (False, True):
+                with patch.object(suite, 'PREMIUM_ENABLED', premium):
+                    meta = dict(generation_profile_requested='advanced_premium', garment_mode_requested='upper')
+                    state = suite.configure_generation_options(self.driver, meta)
+                self.assertTrue(meta['advanced_enabled'])
+                self.assertTrue(meta['premium_requested'])
+                self.assertTrue(meta['premium_mode_enabled'])
+                self.assertTrue(meta['premium_prompt_applied'])
+                self.assertEqual(meta['premium_prompt_sha256'], hashlib.sha256(prompt.encode()).hexdigest())
+                self.assertNotIn(prompt, meta.values())
+                self.assertEqual(meta['quality_mode_selected'], 'premium')
+                self.assertEqual(state['quality_mode_state_source'], 'premium_mode_switch')
+                self.assertIs(state['turbo_enabled'], False)
+        self.assertEqual(self.driver.execute_script('return clicks'), ['Advanced', 'Premium mode', 'Prompt'])
+        self.assertEqual(self.driver.execute_script('return window.sentPrompt'), prompt)
+        self.assertFalse(self.driver.execute_script("return document.querySelector('#segmentation').checked"))
+        self.assertEqual(self.driver.execute_script("return document.querySelector('#description').value"),
+                         'Original description')
+
+    def test_advanced_premium_blank_prompt_clears_previous_value(self):
+        self.load(PLAYGROUND + ADVANCED_PANEL.replace('Premium mode', 'Tryb premium'))
+        self.driver.execute_script("document.querySelector('#instructions').value = 'old prompt'")
+        state = suite.ensure_advanced_premium_settings(self.driver, '')
+        self.assertTrue(state['premium_mode_enabled'])
+        self.assertFalse(state['premium_prompt_applied'])
+        self.assertEqual(self.driver.execute_script('return window.sentPrompt'), '')
+
+    def test_advanced_premium_stops_if_switch_or_prompt_is_unavailable(self):
+        for html, error in [
+            (ADVANCED_PANEL.replace('id="mode"', 'id="mode" disabled'), 'disabled'),
+            (ADVANCED_PANEL.replace('>Prompt</label>', '>Other</label>'), 'Prompt missing'),
+            (ADVANCED_PANEL.replace('field.disabled = !mode.checked', 'field.disabled = true'), 'Prompt disabled'),
+            (ADVANCED_PANEL.replace('field.replaceWith(field.cloneNode(true))', "field.value = ''"), 'persist'),
+        ]:
+            with self.subTest(error=error):
+                self.load(PLAYGROUND + html)
+                with patch.object(suite, 'WebDriverWait', return_value=WebDriverWait(self.driver, 0.6, 0.05)):
+                    with self.assertRaisesRegex(Exception, error):
+                        suite.ensure_advanced_premium_settings(self.driver, 'test instructions')
+                self.assertNotIn('Try on', self.driver.execute_script('return clicks'))
 
     def test_premium_try_on_with_shared_session(self):
         self.load(PLAYGROUND)

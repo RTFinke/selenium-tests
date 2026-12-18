@@ -1138,6 +1138,21 @@ test("completed model tests and other automatic events cannot start a judgment",
   assert.equal(requests, 0);
 });
 
+test("the Selenium workflow passes Advanced Premium prompts as data and labels runs as premium", () => {
+  const workflow = YAML.parse(fs.readFileSync(path.join(repo, ".github/workflows/selenium.yml"), "utf8"));
+  const inputs = workflow.on.workflow_dispatch.inputs;
+  assert.equal(inputs.generation_profile.default, "default");
+  assert(inputs.generation_profile.options.includes("advanced_premium"));
+  assert.equal(inputs.premium_prompt.type, "string");
+  assert.equal(inputs.premium_prompt.default, "");
+  const run = workflow.jobs["test-all-models"].steps.find(step => step.name === "Run tests");
+  assert.equal(run.env.TEST_PREMIUM_PROMPT, "${{ inputs.premium_prompt }}");
+  assert.equal(run.env.TEST_GENERATION_PROFILE, "${{ inputs.generation_profile }}");
+  assert.doesNotMatch(run.run + workflow["run-name"], /premium_prompt/);
+  assert.match(workflow["run-name"], /premium=\$\{\{ inputs\.generation_profile == 'advanced_premium' \|\| inputs\.premium \}\}/);
+  assert.equal(artifactDetails({ name: "siz3r-all-advanced_premium-results" }).profile, "advanced_premium");
+});
+
 test("assessment workflow is valid YAML and includes all runtime dependencies", () => {
   const workflow = YAML.parseDocument(fs.readFileSync(path.join(repo, ".github/workflows/analyze-with-llm.yml"), "utf8"));
   assert.equal(workflow.errors.length, 0);

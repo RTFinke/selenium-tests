@@ -16,6 +16,7 @@ FAIL_ON_TEST_FAILURES = os.getenv('FAIL_ON_TEST_FAILURES', 'true').lower() == 't
 GARMENTS_PER_PERSON_RAW = os.getenv('TEST_GARMENTS_PER_PERSON', '').strip()
 TEST_RUN_KEYS_RAW = os.getenv('TEST_RUN_KEYS', '').strip()
 GENERATION_PROFILE = os.getenv('TEST_GENERATION_PROFILE', 'default').strip().lower() or 'default'
+PREMIUM_PROMPT = os.getenv('TEST_PREMIUM_PROMPT', '').replace('\r\n', '\n').replace('\r', '\n').strip()
 FLAT_ENABLED = os.getenv('TEST_FLAT', 'false').strip().lower() in ('1', 'true', 'yes', 'on')
 PREMIUM_ENABLED = os.getenv('TEST_PREMIUM', 'false').strip().lower() in ('1', 'true', 'yes', 'on')
 TURBO_ENABLED = os.getenv('TEST_TURBO', 'false').strip().lower() in ('1', 'true', 'yes', 'on')
@@ -74,7 +75,8 @@ GARMENT_RUNS = [
 
 RUN_SUMMARY_PATH = os.path.join(SCRIPT_DIR, "test_results_summary.json")
 ADVANCED_GENERATION_PROFILE = 'advanced_segmentation_free_30'
-ALLOWED_GENERATION_PROFILES = {'default', ADVANCED_GENERATION_PROFILE}
+ADVANCED_PREMIUM_PROFILE = 'advanced_premium'
+ALLOWED_GENERATION_PROFILES = {'default', ADVANCED_GENERATION_PROFILE, ADVANCED_PREMIUM_PROFILE}
 ONE_MODEL_PER_GARMENT_MODE = 'one_model_per_garment'
 ALLOWED_PAIRING_MODES = {'all', 'deterministic', 'random', ONE_MODEL_PER_GARMENT_MODE}
 
@@ -89,6 +91,12 @@ if GENERATION_PROFILE not in ALLOWED_GENERATION_PROFILES:
     raise ValueError(
         f"TEST_GENERATION_PROFILE must be one of: {allowed_profiles}. Got: {GENERATION_PROFILE}"
     )
+
+if PREMIUM_PROMPT and GENERATION_PROFILE != ADVANCED_PREMIUM_PROFILE:
+    raise ValueError("A premium prompt requires TEST_GENERATION_PROFILE=advanced_premium.")
+
+if GENERATION_PROFILE == ADVANCED_PREMIUM_PROFILE and TURBO_ENABLED:
+    raise ValueError("Disable TEST_TURBO to use advanced_premium.")
 
 if PREMIUM_ENABLED and TURBO_ENABLED:
     raise ValueError("TEST_PREMIUM and TEST_TURBO cannot both be enabled; select one generation mode.")
@@ -1233,18 +1241,17 @@ def ensure_generation_mode_setting(driver, mode):
     return _ensure_playground_mode(driver, mode.lower(), QUALITY_LABELS)
 
 
-def ensure_flat_generation_setting(driver, enabled):
-    """Confirm the garment checkbox even when the requested value is False."""
+def _ensure_playground_toggle(driver, name, labels, enabled, section=None):
+    """Click a uniquely labelled toggle once and confirm it after the UI updates."""
     last_state = None
     clicked = False
 
     def confirmed(current):
         nonlocal last_state, clicked
         last_state = current.execute_script(r"""
-        const [target, alreadyClicked] = arguments;
-        const root = document.querySelector('.s3-business-playground__category') || document;
+        const [target, alreadyClicked, section, labels] = arguments;
+        const root = (section && document.querySelector(section)) || document;
         const selector = "input[type='checkbox'], [role='checkbox'], [role='switch']";
-        const labels = ['flat', 'flat lay', 'flat lay garment', 'ubranie na płasko'];
         const normalize = value => String(value || '').toLowerCase()
             .replace(/[\s_\u2010-\u2015-]+/g, ' ').trim();
         const candidates = new Set();
@@ -1267,27 +1274,88 @@ def ensure_flat_generation_setting(driver, enabled):
             }
         }
         if (candidates.size !== 1)
-            return {error: 'Flat checkbox missing or ambiguous', matches: candidates.size};
+            return {error: 'toggle missing or ambiguous', matches: candidates.size};
         const [control] = candidates;
         const aria = control.getAttribute('aria-checked');
         const checked = control.matches("input[type='checkbox']") ? control.checked :
             aria === 'true' ? true : aria === 'false' ? false : null;
-        if (checked === null) return {error: 'Flat checkbox state unreadable'};
-        if (checked === target) return {ready: true, enabled: checked};
-        if (alreadyClicked) return {error: 'Waiting for Flat checkbox update'};
+        if (checked === null) return {error: 'toggle state unreadable'};
+        if (checked === target) return {
+            ready: true, enabled: checked,
+            source: control.matches("input[type='checkbox']") ? 'input.checked' : 'aria-checked'
+        };
+        if (alreadyClicked) return {error: 'waiting for toggle update'};
         if (control.disabled || control.getAttribute('aria-disabled') === 'true')
-            return {error: 'Flat checkbox disabled'};
+            return {error: 'toggle disabled'};
         control.click();
         return {clicked: true};
-        """, enabled, clicked)
+        """, enabled, clicked, section, labels)
         clicked = clicked or last_state.get('clicked', False)
         return last_state if last_state.get('ready') else False
 
     try:
-        state = WebDriverWait(driver, 10, poll_frequency=0.25).until(confirmed)
+        return WebDriverWait(driver, 10, poll_frequency=0.25).until(confirmed)
     except TimeoutException as exc:
-        raise Exception(f"Nie udalo sie ustawic Flat={enabled}: {last_state}") from exc
-    return state['enabled']
+        raise Exception(f"Nie udalo sie ustawic {name}={enabled}: {last_state}") from exc
+
+
+def ensure_flat_generation_setting(driver, enabled):
+    return _ensure_playground_toggle(
+        driver, 'Flat', ['flat', 'flat lay', 'flat lay garment', 'ubranie na płasko'],
+        enabled, '.s3-business-playground__category',
+    )['enabled']
+
+
+def ensure_premium_prompt(driver, prompt):
+    """Set the controlled Prompt textarea, ignoring Item description and Joy's sizing copy."""
+    last_state = None
+    written = False
+
+    def confirmed(current):
+        nonlocal last_state, written
+        last_state = current.execute_script(r"""
+        const [prompt, written] = arguments;
+        const matches = Array.from(document.querySelectorAll('textarea')).filter(field => {
+            if (field.getAttribute('aria-hidden') === 'true' || !field.getClientRects().length ||
+                getComputedStyle(field).visibility === 'hidden') return false;
+            const names = [field.name, field.getAttribute('aria-label'),
+                ...Array.from(field.labels, label => label.textContent)];
+            return names.some(name => name && name.trim().toLowerCase() === 'prompt');
+        });
+        if (matches.length !== 1) return {error: 'Prompt missing or ambiguous', matches: matches.length};
+        const field = matches[0];
+        if (field.disabled || field.readOnly || field.getAttribute('aria-disabled') === 'true')
+            return {error: 'Prompt disabled'};
+        if (field.value === prompt) return {ready: true};
+        if (written) return {error: 'Prompt value did not persist'};
+        // Use the native setter so React receives the new value through its input handler.
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(field, prompt);
+        field.dispatchEvent(new Event('input', {bubbles: true}));
+        return {written: true};
+        """, prompt, written)
+        written = written or last_state.get('written', False)
+        return last_state.get('ready', False)
+
+    try:
+        WebDriverWait(driver, 10, poll_frequency=0.25).until(confirmed)
+    except TimeoutException as exc:
+        raise Exception(f"Could not confirm Advanced Premium prompt: {last_state}") from exc
+
+
+def ensure_advanced_premium_settings(driver, prompt):
+    advanced = _ensure_playground_toggle(
+        driver, 'Advanced', ['advanced'], True, '.s3-business-playground__quality',
+    )
+    premium = _ensure_playground_toggle(driver, 'Premium mode', ['premium mode', 'tryb premium'], True)
+    ensure_premium_prompt(driver, prompt)
+    return {
+        'advanced_enabled': advanced['enabled'],
+        'advanced_state_source': advanced['source'],
+        'premium_mode_enabled': premium['enabled'],
+        'premium_mode_state_source': premium['source'],
+        'premium_prompt_applied': bool(prompt),
+        'premium_prompt_sha256': hashlib.sha256(prompt.encode('utf-8')).hexdigest() if prompt else None,
+    }
 
 
 def ensure_premium_generation_setting(driver):
@@ -1299,9 +1367,13 @@ def ensure_turbo_generation_setting(driver):
 
 
 def configure_generation_options(driver, metadata):
-    metadata['premium_requested'] = PREMIUM_ENABLED
+    advanced_premium = GENERATION_PROFILE == ADVANCED_PREMIUM_PROFILE
+    metadata['premium_requested'] = PREMIUM_ENABLED or advanced_premium
     metadata['turbo_requested'] = TURBO_ENABLED
-    if PREMIUM_ENABLED:
+    if advanced_premium:
+        metadata.update(ensure_advanced_premium_settings(driver, PREMIUM_PROMPT))
+        print(f"  OK Advanced Premium, custom prompt={metadata['premium_prompt_applied']}")
+    elif PREMIUM_ENABLED:
         ensure_premium_generation_setting(driver)
         print("  OK Premium selected")
     elif TURBO_ENABLED:
@@ -1318,6 +1390,10 @@ def configure_generation_options(driver, metadata):
     print(f"  OK Flat={metadata['flat_enabled']}")
 
     option_state = read_generation_option_state(driver)
+    if advanced_premium:
+        # Advanced disables the quality buttons, which still show their previous selection.
+        option_state.update(quality_mode_selected='premium', quality_mode_state_source='premium_mode_switch',
+                            turbo_enabled=False, turbo_state_source='premium_mode_switch')
     for key in ("garment_mode_selected", "garment_mode_state_source", "quality_mode_selected",
                 "quality_mode_state_source", "turbo_enabled", "turbo_state_source"):
         metadata[key] = option_state[key]
@@ -2201,6 +2277,7 @@ def write_run_summary(run_config, total_tests, success, failed, elapsed_total, s
         "pairing_mode": PAIRING_MODE,
         "pairing_seed": PAIRING_SEED if PAIRING_SEED_ACTIVE else None,
         "generation_profile": GENERATION_PROFILE,
+        "premium_requested": PREMIUM_ENABLED or GENERATION_PROFILE == ADVANCED_PREMIUM_PROFILE,
         "turbo_requested": TURBO_ENABLED,
         "flat_requested": FLAT_ENABLED,
         "garments_per_person": GARMENTS_PER_PERSON,
@@ -2364,6 +2441,7 @@ if __name__ == "__main__":
             "pairing_mode": PAIRING_MODE,
             "pairing_seed": PAIRING_SEED if PAIRING_SEED_ACTIVE else None,
             "generation_profile": GENERATION_PROFILE,
+            "premium_requested": PREMIUM_ENABLED or GENERATION_PROFILE == ADVANCED_PREMIUM_PROFILE,
             "turbo_requested": TURBO_ENABLED,
             "flat_requested": FLAT_ENABLED,
             "selected_run_keys": [run_config["key"] for run_config in selected_run_configs],
